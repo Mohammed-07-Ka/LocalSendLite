@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$DownloadUrl,
-    [Parameter(Mandatory = $false)][string]$TargetTag = "latest"
+    [Parameter(Mandatory = $false)][string]$TargetTag = "latest",
+    [Parameter(Mandatory = $false)][string]$ExpectedSha256 = "",
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,7 +21,15 @@ New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
 try {
     Write-Host ("Downloading LocalSend Lite " + $TargetTag + " from GitHub...") -ForegroundColor Cyan
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $zipPath -UseBasicParsing -Headers @{ "User-Agent" = "LocalSendLite-Updater" }
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 60 -Headers @{ "User-Agent" = "LocalSendLite-Updater" }
+
+    if ($ExpectedSha256 -match "^[0-9A-Fa-f]{64}$") {
+        $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+        if ($actualHash -ne $ExpectedSha256.ToUpperInvariant()) {
+            throw "SHA-256 checksum mismatch (expected $ExpectedSha256, got $actualHash)."
+        }
+        Write-Host "Verified SHA-256 checksum." -ForegroundColor Green
+    }
 
     Write-Host "Extracting package..." -ForegroundColor Cyan
     Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
@@ -60,6 +70,10 @@ try {
     }
 
     Write-Host ("Updated successfully to " + $TargetTag + "!") -ForegroundColor Green
+} catch {
+    Write-Host ("Update failed: " + $_.Exception.Message) -ForegroundColor Red
+    if (-not $NoPause) { Read-Host "Press Enter to close" | Out-Null }
+    exit 1
 } finally {
     Remove-Item -Path $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

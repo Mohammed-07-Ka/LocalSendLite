@@ -1,4 +1,4 @@
-LocalSend Lite (Portable) — v1.2.0
+LocalSend Lite (Portable) — v1.2.1
 =================================
 GitHub: https://github.com/Mohammed-07-Ka/LocalSendLite
 

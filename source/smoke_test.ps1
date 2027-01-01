@@ -135,20 +135,35 @@ try {
 }
 Write-Host "PASS: Receive timestamp fix + Arabic clipboard + stale watched file untouched" -ForegroundColor Green
 
-# 4. ParseLatestReleaseJson: detects newer version + .zip asset, ignores equal/older versions
+# 4. ParseLatestReleaseJson: detects newer stable version + .zip asset + digest, rejects drafts/prereleases/equal/older
 $ctxType = $asm.GetType("LocalSendLite.Program+LiteContext")
 $parseMethod = $ctxType.GetMethod("ParseLatestReleaseJson")
-$newerJson = '{"tag_name":"v1.3.0","html_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/tag/v1.3.0","assets":[{"name":"LocalSendLite-v1.3.0.zip","browser_download_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/download/v1.3.0/LocalSendLite-v1.3.0.zip"}]}'
-$upd = $parseMethod.Invoke($null, @([string]$newerJson, [string]"1.2.0"))
-if ($null -eq $upd -or $upd.VersionTag -ne "v1.3.0" -or -not $upd.ZipDownloadUrl.EndsWith("LocalSendLite-v1.3.0.zip")) {
-    throw "ParseLatestReleaseJson failed to detect newer version!"
+$sha = "A" * 64
+$newerJson = '{"tag_name":"v1.3.0","draft":false,"prerelease":false,"html_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/tag/v1.3.0","assets":[{"name":"LocalSendLite-v1.3.0.zip","digest":"sha256:' + $sha.ToLower() + '","browser_download_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/download/v1.3.0/LocalSendLite-v1.3.0.zip"}]}'
+$upd = $parseMethod.Invoke($null, @([string]$newerJson, [string]"1.2.1"))
+if ($null -eq $upd -or $upd.VersionTag -ne "v1.3.0" -or -not $upd.ZipDownloadUrl.EndsWith("LocalSendLite-v1.3.0.zip") -or $upd.ZipSha256 -ne $sha) {
+    throw "ParseLatestReleaseJson failed to detect newer version or digest!"
 }
-$sameJson = '{"tag_name":"v1.2.0","html_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/tag/v1.2.0","assets":[]}'
-if ($null -ne $parseMethod.Invoke($null, @([string]$sameJson, [string]"1.2.0"))) {
-    throw "ParseLatestReleaseJson should ignore equal version!"
-}
-$olderJson = '{"tag_name":"v1.1.9","html_url":"https://github.com/Mohammed-07-Ka/LocalSendLite/releases/tag/v1.1.9","assets":[]}'
-if ($null -ne $parseMethod.Invoke($null, @([string]$olderJson, [string]"1.2.0"))) {
-    throw "ParseLatestReleaseJson should ignore older version!"
+foreach ($skipJson in @(
+    '{"tag_name":"v1.2.1","draft":false,"prerelease":false,"assets":[]}',
+    '{"tag_name":"v1.1.9","draft":false,"prerelease":false,"assets":[]}',
+    '{"tag_name":"v1.3.0-beta.1","draft":false,"prerelease":false,"assets":[]}',
+    '{"tag_name":"v1.3.0","draft":true,"prerelease":false,"assets":[]}',
+    '{"tag_name":"v1.3.0","draft":false,"prerelease":true,"assets":[]}'
+)) {
+    if ($null -ne $parseMethod.Invoke($null, @([string]$skipJson, [string]"1.2.1"))) {
+        throw "ParseLatestReleaseJson should ignore: $skipJson"
+    }
 }
 Write-Host "PASS: GitHub release update parser" -ForegroundColor Green
+
+# 5. update.ps1 refuses non-GitHub download URLs
+$updateScript = Join-Path $PSScriptRoot "update.ps1"
+$rejected = $false
+try {
+    & $updateScript -DownloadUrl "https://example.com/evil.zip" -TargetTag "v9.9.9" -NoPause | Out-Null
+} catch {
+    if ($_.Exception.Message -like "*unexpected URL*") { $rejected = $true }
+}
+if (-not $rejected) { throw "update.ps1 did not reject an untrusted URL!" }
+Write-Host "PASS: update.ps1 URL allowlist guard" -ForegroundColor Green

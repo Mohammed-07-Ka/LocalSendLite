@@ -33,7 +33,7 @@ namespace LocalSendLite
 {
     static class Program
     {
-        public const string AppVersion = "1.2.0";
+        public const string AppVersion = "1.2.1";
         public const string UpdateRepo = "Mohammed-07-Ka/LocalSendLite";
         public const string LatestReleaseApi = "https://api.github.com/repos/" + UpdateRepo + "/releases/latest";
 
@@ -272,6 +272,7 @@ namespace LocalSendLite
             public Version ParsedVersion;
             public string HtmlUrl;
             public string ZipDownloadUrl;
+            public string ZipSha256;
         }
 
         internal sealed class DeviceEntry
@@ -1477,9 +1478,12 @@ namespace LocalSendLite
                 var ser = new JavaScriptSerializer();
                 var root = ser.Deserialize<Dictionary<string, object>>(json);
                 if (root == null || !root.ContainsKey("tag_name")) return null;
+                if (root.ContainsKey("draft") && Convert.ToBoolean(root["draft"])) return null;
+                if (root.ContainsKey("prerelease") && Convert.ToBoolean(root["prerelease"])) return null;
 
                 string tag = (Convert.ToString(root["tag_name"]) ?? "").Trim();
-                string verText = tag.TrimStart('v', 'V').Split('-')[0];
+                string verText = tag.TrimStart('v', 'V');
+                if (verText.Contains("-")) return null;
                 Version latestVer;
                 Version currentVer;
                 if (!Version.TryParse(NormalizeVersion(verText), out latestVer)) return null;
@@ -1488,6 +1492,7 @@ namespace LocalSendLite
 
                 string htmlUrl = root.ContainsKey("html_url") ? Convert.ToString(root["html_url"]) : ("https://github.com/" + Program.UpdateRepo + "/releases/latest");
                 string zipUrl = null;
+                string zipSha256 = null;
                 var assets = root.ContainsKey("assets") ? root["assets"] as System.Collections.ArrayList : null;
                 if (assets != null)
                 {
@@ -1500,6 +1505,16 @@ namespace LocalSendLite
                         if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(url))
                         {
                             zipUrl = url;
+                            if (asset.ContainsKey("digest"))
+                            {
+                                string digest = Convert.ToString(asset["digest"]) ?? "";
+                                if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string hex = digest.Substring(7).Trim();
+                                    if (Regex.IsMatch(hex, @"^[0-9A-Fa-f]{64}$"))
+                                        zipSha256 = hex.ToUpperInvariant();
+                                }
+                            }
                             break;
                         }
                     }
@@ -1509,7 +1524,8 @@ namespace LocalSendLite
                     VersionTag = tag,
                     ParsedVersion = latestVer,
                     HtmlUrl = htmlUrl,
-                    ZipDownloadUrl = zipUrl
+                    ZipDownloadUrl = zipUrl,
+                    ZipSha256 = zipSha256
                 };
             }
 
@@ -1527,7 +1543,6 @@ namespace LocalSendLite
             {
                 if (_testMode || _exiting) return;
                 if (Interlocked.Exchange(ref _updateCheckRunning, 1) == 1) return;
-                _lastUpdateCheckUtc = DateTime.UtcNow;
 
                 Task.Run(() =>
                 {
@@ -1547,6 +1562,8 @@ namespace LocalSendLite
                         {
                             body = sr.ReadToEnd();
                         }
+                        // Record check timestamp only after a successful response so offline bootups retry on next window open.
+                        _lastUpdateCheckUtc = DateTime.UtcNow;
 
                         UpdateInfo info = ParseLatestReleaseJson(body, Program.AppVersion);
                         MarshalToUi(() =>
@@ -1555,7 +1572,8 @@ namespace LocalSendLite
                             {
                                 _availableUpdate = info;
                                 _updateItem.Text = "Update available (" + info.VersionTag + ")...";
-                                _updateItem.Font = new Drawing.Font(_updateItem.Font, Drawing.FontStyle.Bold);
+                                if (!_updateItem.Font.Bold)
+                                    _updateItem.Font = new Drawing.Font(_updateItem.Font, Drawing.FontStyle.Bold);
                                 var h = UpdateAvailableChanged;
                                 if (h != null) h(info);
 
@@ -1604,30 +1622,32 @@ namespace LocalSendLite
 
                 if (choice != WinForms.DialogResult.Yes) return;
 
-                if (string.IsNullOrEmpty(info.ZipDownloadUrl))
-                {
-                    try { Process.Start(info.HtmlUrl); } catch { }
-                    return;
-                }
-
                 string updateScript = System.IO.Path.Combine(Program.BaseDir, "source", "update.ps1");
                 string allowedPrefix = "https://github.com/" + Program.UpdateRepo + "/releases/download/";
-                if (!File.Exists(updateScript) || !info.ZipDownloadUrl.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(info.ZipDownloadUrl)
+                    || !File.Exists(updateScript)
+                    || !info.ZipDownloadUrl.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    try { Process.Start(info.HtmlUrl); } catch { }
+                    if (!string.IsNullOrEmpty(info.HtmlUrl) && info.HtmlUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { Process.Start(info.HtmlUrl); } catch { }
+                    }
                     return;
                 }
 
                 string safeTag = Regex.Replace(info.VersionTag ?? "latest", @"[^A-Za-z0-9._-]", "");
                 if (string.IsNullOrEmpty(safeTag)) safeTag = "latest";
                 string safeUrl = info.ZipDownloadUrl.Replace("\"", "");
+                string shaArg = !string.IsNullOrEmpty(info.ZipSha256)
+                    ? " -ExpectedSha256 \"" + info.ZipSha256 + "\""
+                    : "";
 
                 try
                 {
                     var psi = new ProcessStartInfo
                     {
                         FileName = "powershell.exe",
-                        Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + updateScript + "\" -DownloadUrl \"" + safeUrl + "\" -TargetTag \"" + safeTag + "\"",
+                        Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + updateScript + "\" -DownloadUrl \"" + safeUrl + "\" -TargetTag \"" + safeTag + "\"" + shaArg,
                         UseShellExecute = true,
                         WindowStyle = ProcessWindowStyle.Normal
                     };
