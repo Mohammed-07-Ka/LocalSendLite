@@ -1,0 +1,10 @@
+*.exe
+*.zip
+*.tmp
+*.log
+config/
+identity.pem
+paired-v2.json
+config.toml
+Thumbs.db
+.DS_Store
